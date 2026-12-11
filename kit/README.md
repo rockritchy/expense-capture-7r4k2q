@@ -8,3 +8,5 @@ files at build time; people do not need to touch them.
 - annotate_card_statement.py: company card statement PDF -> annotated statement + personal summary
 
 These files contain processing logic only, no expense data.
+
+This folder is the source of truth for the scripts. Local copies may be out of date.
