@@ -123,11 +123,12 @@ textarea{min-height:64px;resize:vertical}
     <input id="fCam" type="file" accept="image/*" capture="environment" hidden>
     <input id="fLib" type="file" accept="image/*" multiple hidden>
     <input id="fDoc" type="file" accept="application/pdf,image/*" multiple hidden>
-    <label>City &amp; state · Date</label>
+    <label>City &amp; state · Date <button type="button" id="getCity" class="mini">📍 locate</button></label>
     <div style="display:flex;gap:10px">
       <input id="city" type="text" placeholder="City, ST" style="flex:1">
       <input id="date" type="date" style="flex:1">
     </div>
+    <div id="cityNote" style="font-size:11px;color:#6b7785;margin-top:4px;min-height:13px"></div>
   </div>
 
   <div class="list">
@@ -375,12 +376,74 @@ $("save").onclick=function(){
     state.trip=(rec.city?rec.city.split(",")[0]+" — ":"")+mon+(rec.city?"":" Trip");
     $("trip").value=state.trip;
   }
-  var okSaved=save();resetForm();render();
+  var okSaved=save();resetForm();render();locateCity(false);
   if(!okSaved){alert("This phone's storage is full — this expense may not survive a refresh. Tap “Send / Export” now to save everything to a file, then use 🗑 Clear all to start a fresh trip.");}
 };
 $("reset").onclick=resetForm;
 $("trip").oninput=function(){state.trip=$("trip").value;save()};
 $("city").onchange=function(){localStorage.setItem("expcap_city",$("city").value)};
+// ---- auto city from phone location (no key). Reverse geocode: BigDataCloud client API,
+//      fallback OpenStreetMap Nominatim. Only fills when the date is today, and never
+//      overwrites a city you typed yourself in the last 12 hours. ----
+var CITYSRC="expcap_city_src"; // {src:"auto"|"manual", ts}
+var US_ST={"Alabama":"AL","Alaska":"AK","Arizona":"AZ","Arkansas":"AR","California":"CA","Colorado":"CO","Connecticut":"CT","Delaware":"DE","District of Columbia":"DC","Florida":"FL","Georgia":"GA","Hawaii":"HI","Idaho":"ID","Illinois":"IL","Indiana":"IN","Iowa":"IA","Kansas":"KS","Kentucky":"KY","Louisiana":"LA","Maine":"ME","Maryland":"MD","Massachusetts":"MA","Michigan":"MI","Minnesota":"MN","Mississippi":"MS","Missouri":"MO","Montana":"MT","Nebraska":"NE","Nevada":"NV","New Hampshire":"NH","New Jersey":"NJ","New Mexico":"NM","New York":"NY","North Carolina":"NC","North Dakota":"ND","Ohio":"OH","Oklahoma":"OK","Oregon":"OR","Pennsylvania":"PA","Rhode Island":"RI","South Carolina":"SC","South Dakota":"SD","Tennessee":"TN","Texas":"TX","Utah":"UT","Vermont":"VT","Virginia":"VA","Washington":"WA","West Virginia":"WV","Wisconsin":"WI","Wyoming":"WY"};
+function cityFmt(city,stateName,stateCode,country,cc){
+  if(!city)return "";
+  if((cc||"").toUpperCase()==="US"){
+    var st=(stateCode||"").replace(/^US-/i,"").toUpperCase();
+    if(!/^[A-Z]{2}$/.test(st))st=US_ST[stateName]||stateName||"";
+    return st?city+", "+st:city;
+  }
+  return country?city+", "+country:city;
+}
+function revBDC(lat,lon){
+  return fetch("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude="+lat+"&longitude="+lon+"&localityLanguage=en")
+    .then(function(r){return r.ok?r.json():null})
+    .then(function(j){
+      if(!j)return "";
+      return cityFmt(j.city||j.locality,j.principalSubdivision,j.principalSubdivisionCode,j.countryName,j.countryCode);
+    }).catch(function(){return ""});
+}
+function revOSM(lat,lon){
+  return fetch("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=en&lat="+lat+"&lon="+lon)
+    .then(function(r){return r.ok?r.json():null})
+    .then(function(j){
+      var a=j&&j.address;if(!a)return "";
+      return cityFmt(a.city||a.town||a.village||a.municipality||a.county,a.state,a["ISO3166-2-lvl4"],a.country,a.country_code);
+    }).catch(function(){return ""});
+}
+function citySrc(){try{return JSON.parse(localStorage.getItem(CITYSRC))||{}}catch(e){return {}}}
+function setCitySrc(src){try{localStorage.setItem(CITYSRC,JSON.stringify({src:src,ts:Date.now()}))}catch(e){}}
+var lastLocTs=0, locBusy=false;
+function locateCity(manual){
+  if(locBusy)return;
+  if(!navigator.geolocation){if(manual)$("cityNote").textContent="Location isn't available on this device.";return}
+  if(!manual){
+    if(editId)return;                                   // don't touch an entry you're editing
+    if(($("date").value||todayISO())!==todayISO())return; // back-dated receipt: you may not be there now
+    var cs=citySrc();
+    if(cs.src==="manual"&&Date.now()-cs.ts<12*3600*1000)return; // you typed it recently
+    if(Date.now()-lastLocTs<15*60*1000)return;           // looked up recently
+  }
+  locBusy=true;lastLocTs=Date.now();
+  $("cityNote").textContent="Finding your city…";
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat=pos.coords.latitude.toFixed(4), lon=pos.coords.longitude.toFixed(4);
+    revBDC(lat,lon).then(function(c){return c||revOSM(lat,lon)}).then(function(c){
+      locBusy=false;
+      if(!c){$("cityNote").textContent="Couldn't look up the city (offline?). Type it in.";return}
+      $("city").value=c;localStorage.setItem("expcap_city",c);setCitySrc("auto");
+      $("cityNote").textContent="📍 From your location. Tap the field to change it.";
+    });
+  },function(err){
+    locBusy=false;
+    $("cityNote").textContent=(err&&err.code===1)?"Location permission is off. Allow it in Settings to auto-fill the city.":"Couldn't get your location. Type the city in.";
+  },{enableHighAccuracy:false,timeout:12000,maximumAge:10*60*1000});
+}
+$("getCity").onclick=function(){locateCity(true)};
+$("city").addEventListener("input",function(){setCitySrc("manual");$("cityNote").textContent=""});
+document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")locateCity(false)});
+
 
 function exportObj(){return {trip:state.trip||"Trip",exported:new Date().toISOString(),count:state.entries.length,total:state.entries.reduce(function(a,e){return a+usdOf(e)},0),estimatedOnly:state.entries.filter(isEstOnly).length,entries:state.entries}}
 function fname(ext){return (state.trip||"expenses").replace(/[^a-z0-9]+/ig,"-").replace(/^-|-$/g,"")+"-"+todayISO()+"."+ext}
@@ -407,6 +470,6 @@ $("mail").onclick=function(){
 };
 $("clear").onclick=function(){if(confirm("Clear ALL captured expenses on this phone? Export first if you need them.")){state.entries=[];state.trip="";save();$("trip").value="";render()}};
 
-load();if(!$("date").value)$("date").value=todayISO();var lc=localStorage.getItem("expcap_city");if(lc)$("city").value=lc;render();resetForm();
+load();if(!$("date").value)$("date").value=todayISO();var lc=localStorage.getItem("expcap_city");if(lc)$("city").value=lc;render();resetForm();locateCity(false);
 </script>
 </body></html>
